@@ -125,10 +125,63 @@ def test_every_called_api_has_data():
 
 
 def test_no_internal_address_in_files():
-    for f in C.scan_files(ROOT):
+    """게시본뿐 아니라 생성기·시험·문서까지 — 리포 전체가 공개다."""
+    addr = dict(C.FORBIDDEN)['내부 주소']
+    port = M.port_regex(M.DEFAULT_API)
+    files = C.scan_files(ROOT) + [os.path.join(ROOT, f) for f in ('CLAUDE.md', 'README.md')]
+    for d in ('build', 'tests', 'docs'):
+        for base, _, names in os.walk(os.path.join(ROOT, d)):
+            files += [os.path.join(base, n) for n in names if n.endswith(('.py', '.md'))]
+    for f in files:
         t = read(os.path.relpath(f, ROOT))
-        assert '100.67.98.100' not in t, f
-        assert not re.search(r'(?<!\d)8787(?!\d)', t), f
+        assert not addr.search(t), f
+        assert not re.search(r'https?://\d{1,3}(?:\.\d{1,3}){3}:\d+', t), f
+        assert not (port and port.search(t)), f
+
+
+def test_address_pattern():
+    addr = dict(C.FORBIDDEN)['내부 주소']
+    ip = '.'.join(['100', '64', '0', '1'])                # 사설망 대역의 첫 주소(실제 주소 아님)
+    assert addr.search('http://%s:1234/x' % ip) and addr.search('https://a.b' + '.ts' + '.net/')
+    assert not addr.search('100.20.0.1') and not addr.search('charts.net') and not addr.search('100.67')
+    assert M.rel_url('http://%s:1234/tenbagger#board' % ip) == './tenbagger.html#board'
+    assert M.rel_url('https://example.com/tenbagger') == ''
+
+
+# ── 소금 ──
+def test_salt_is_required(monkeypatch):
+    for v in (None, '', str(M.SEED), 'x' * (M.SALT_MIN - 1)):
+        if v is None:
+            monkeypatch.delenv(M.SALT_ENV, raising=False)
+        else:
+            monkeypatch.setenv(M.SALT_ENV, v)
+        with pytest.raises(SystemExit):
+            M.h01('a', 1)
+        with pytest.raises(SystemExit):
+            M.Builder('/nonexistent', 'http://127.0.0.1', '/nonexistent').run()
+
+
+def test_factor_depends_on_salt(monkeypatch):
+    """같은 소금이면 같은 배율, 소금이 다르면 다른 배율 — 리포에 있는 것만으로는 배율을 계산할 수 없다."""
+    monkeypatch.setenv(M.SALT_ENV, 'a' * M.SALT_MIN)
+    tf = M.Transformer(None, {})
+    one = [tf.number(12.34, 'pnl_pct', None, M.Ctx(), '.x%d' % i) for i in range(20)]
+    assert one == [tf.number(12.34, 'pnl_pct', None, M.Ctx(), '.x%d' % i) for i in range(20)]
+    assert all(12.34 * 0.6 - 0.01 <= v <= 12.34 * 1.4 + 0.01 for v in one)
+    monkeypatch.setenv(M.SALT_ENV, 'b' * M.SALT_MIN)
+    assert one != [tf.number(12.34, 'pnl_pct', None, M.Ctx(), '.x%d' % i) for i in range(20)]
+
+
+def test_check_without_api_is_not_a_pass():
+    with pytest.raises(SystemExit):
+        C.run(ROOT, verbose=False, api='')
+
+
+def test_port_lookalike_is_nudged():
+    rx = M.port_regex('http://example.test:4321')
+    out = M.no_port_lookalike({'a': [4321, 0.4321], 'b': 'x 4321', 'c': 5}, rx)
+    assert not rx.search(json.dumps(out)) and out['c'] == 5
+    assert M.port_regex('http://example.test') is None and M.port_regex('') is None
 
 
 def test_long_strings_come_from_pool():
@@ -159,5 +212,5 @@ def api_up():
 
 def test_check_passes_against_live_names():
     if not api_up():
-        pytest.skip('라이브 API 에 닿지 않음(Tailscale 밖)')
+        pytest.skip('라이브 API 에 닿지 않음(PWM_DEMO_API 없음 또는 Tailscale 밖)')
     assert C.run(ROOT, verbose=False)
