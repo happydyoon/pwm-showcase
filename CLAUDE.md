@@ -15,6 +15,7 @@
 ## 확인 방법
 - 시험: `uv run --no-project --with pytest python -m pytest -q`
 - 다시 만들기·검사: `python3 build/make_demo.py` (라이브 API 가 열린 맥 안에서만) · 검사만 `python3 build/check.py`
+- 환경변수: `PWM_DEMO_API`(대시보드 주소, 둘 다 필요) · `PWM_DEMO_SALT`(숫자 배율을 정하는 비밀값, 32자 이상, 만들 때만). 리포에 적지 않고, 소금은 매번 같은 값을 쓴다.
 
 ## 먼저 물을 것
 - main 푸시·머지 — 곧바로 세상에 게시된다.

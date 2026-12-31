@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """새는지 검사 — 실명·내부 주소·계좌번호 모양·원문 문장·총액.
 
-    python3 build/check.py [--api http://100.67.98.100:8787]
+    PWM_DEMO_API=<대시보드 주소> python3 build/check.py
 
 라이브 API 에서 실제 이름·코드를 받아 **메모리에서만** 모은 뒤 data/*.json · *.html · demo.js · quant.js 를 훑는다.
 출력은 개수만(실명은 화면에도 파일에도 쓰지 않는다). 하나라도 걸리면 종료 코드 1.
@@ -24,8 +24,7 @@ REAL_SOURCES = ['ranking', 'ranking?scope=us', 'ranking?scope=coin', 'us_book', 
                 'scorecard', 'sectors', 'sectors?scope=us', 'risk', 'risk?scope=us', 'risk?scope=coin',
                 'changes?scope=kr', 'changes?scope=us', 'changes?scope=coin', 'quant?panel=whatif&scope=coin']
 FORBIDDEN = [
-    ('내부 주소', re.compile(r'100\.67\.98\.100')),
-    ('포트 8787', re.compile(r'(?<!\d)8787(?!\d)')),
+    ('내부 주소', re.compile(r'(?<![\d.])' + M.TAILNET_IP + r'(?!\d)|\.ts\.net\b')),
     ('seokho', re.compile(r'seokho', re.I)),
     ('계좌번호 모양', re.compile(r'(?<!\d)\d{8}-\d{2}(?!\d)')),
     ('실제 매매 일화 흔적', re.compile(r'강제청산|거래 동결|ADR —')),
@@ -62,14 +61,18 @@ def long_strings(o, out):
 
 
 def run(out_dir=ROOT, real=None, verbose=True, api=M.DEFAULT_API):
+    if not api:
+        raise SystemExit('PWM_DEMO_API 환경변수(또는 --api)가 없음 — 검사하지 못하면 통과가 아니다')
     real = real or live_real(api)
+    port_rx = M.port_regex(api)               # 포트 번호는 리포에 적지 않고 받은 주소에서 읽는다
+    forbidden = FORBIDDEN + ([('내부 포트', port_rx)] if port_rx else [])
     allow = M.sample_tokens()                 # 표본 사전의 이름·코드·심볼은 실명과 겹쳐도 예외
     rx = M.token_regex(set(real['tokens']) - allow)
     sample_rx = M.token_regex(allow)
     files = scan_files(out_dir)
     name_hits, name_files = 0, 0
     distinct = set()
-    forb = {k: 0 for k, _ in FORBIDDEN}
+    forb = {k: 0 for k, _ in forbidden}
     long_n = 0
     for f in files:
         with open(f, encoding='utf-8') as fh:
@@ -86,7 +89,7 @@ def run(out_dir=ROOT, real=None, verbose=True, api=M.DEFAULT_API):
             name_hits += len(hits)
             name_files += 1
             distinct.update(hits)
-        for k, r in FORBIDDEN:
+        for k, r in forbidden:
             forb[k] += len(r.findall(txt))
         if f.endswith('.json'):
             ls = []

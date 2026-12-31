@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """보여주기용 복제 대시보드 생성기 (파이썬 3.9 표준 라이브러리만).
 
-    python3 build/make_demo.py [--src ~/dev/vvippwm/dashboard/static] [--api http://100.67.98.100:8787]
+    PWM_DEMO_API=<대시보드 주소> PWM_DEMO_SALT=<32자 이상 비밀값> python3 build/make_demo.py [--src ~/dev/vvippwm/dashboard/static]
+
+두 값은 공개 리포에 적지 않는다. 소금은 숫자를 흔드는 배율을 정한다 — 없으면 멈춘다. 새로 만들 때마다 바꾸지 말고
+같은 값을 쓴다(배율이 다른 판이 여럿 쌓이면 평균으로 원래 값이 짐작된다).
 
 하는 일
   1) 원본 다섯 파일(index·tenbagger·forecast.html, quant.js, quant.css)을 리포 루트로 복사하고 문자열 패치(패치마다 적중 횟수 확인).
@@ -13,6 +16,7 @@
 """
 import argparse
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -30,9 +34,12 @@ sys.path.insert(0, HERE)
 import samples as S  # noqa: E402
 
 DEFAULT_SRC = os.path.expanduser('~/dev/vvippwm/dashboard/static')
-DEFAULT_API = 'http://100.67.98.100:8787'
+DEFAULT_API = os.environ.get('PWM_DEMO_API', '')      # 내부 주소라 리포에 적지 않는다
+SALT_ENV, SALT_MIN = 'PWM_DEMO_SALT', 32
 TIMEOUT = 30
-SEED = 20261010
+SEED = 20261010                         # 표본 순서 섞기에만 쓴다(공개돼도 되는 값). 숫자 배율은 소금으로 정한다
+# 사설망(CGNAT 대역) 주소 — 특정 주소를 적지 않고 모양으로 잡는다
+TAILNET_IP = r'100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}'
 
 # 목표 금액 — 한국 총액(주식+코인) ₩1,000만 · 미국 $8,000 · 코인 ₩100만
 KRW_TOTAL, COIN_TOTAL, USD_TOTAL = 10_000_000, 1_000_000, 8_000
@@ -88,9 +95,17 @@ def slug(url):
     return re.sub(SLUG_PATTERN, '_', rest).strip('_')
 
 
+def salt():
+    """리포 밖 비밀값. 없거나 짧으면 멈춘다 — 공개된 값으로 흔들면 실제 숫자를 거꾸로 풀 수 있다."""
+    v = os.environ.get(SALT_ENV, '')
+    if len(v) < SALT_MIN:
+        raise SystemExit('%s 환경변수가 없거나 %d자보다 짧음' % (SALT_ENV, SALT_MIN))
+    return v.encode('utf-8')
+
+
 def h01(*parts):
-    """결정적 난수 0~1 (seed 20261010)."""
-    m = hashlib.md5(('%d|' % SEED + '|'.join(str(p) for p in parts)).encode('utf-8')).hexdigest()
+    """결정적 난수 0~1 (같은 소금이면 같은 값)."""
+    m = hmac.new(salt(), '|'.join(str(p) for p in parts).encode('utf-8'), hashlib.sha256).hexdigest()
     return int(m[:12], 16) / float(16 ** 12)
 
 
@@ -493,7 +508,7 @@ def scale_money_text(s, k_krw, k_usd):
 def rel_url(s):
     """라이브 주소·내부 경로 → 정적 사이트 상대 경로. 외부 주소는 비운다."""
     if re.match(r'https?://', s):
-        m = re.match(r'https?://100\.67\.98\.100(?::\d+)?(/.*)?$', s)
+        m = re.match(r'https?://' + TAILNET_IP + r'(?::\d+)?(/.*)?$', s)
         if not m:
             return ''
         s = m.group(1) or '/'
@@ -735,6 +750,9 @@ class Builder:
 
     def run(self):
         t0 = time.time()
+        salt()
+        if not self.api:
+            raise SystemExit('PWM_DEMO_API 환경변수(또는 --api)가 없음')
         self.src_text = read_src(self.src)
         paths, self.markets = api_paths(self.src_text)
         for p in paths:
@@ -1398,32 +1416,36 @@ class Builder:
         for f in os.listdir(ddir):                     # 생성기 산출물만 있는 폴더 — 지난 실행 파일 정리
             if f.endswith('.json'):
                 os.remove(os.path.join(ddir, f))
+        rx = port_regex(self.api)
         for sl, obj in sorted(self.data.items()):
             with open(os.path.join(ddir, sl + '.json'), 'w', encoding='utf-8') as fh:
-                json.dump(no_port_lookalike(obj), fh, ensure_ascii=False, separators=(',', ':'))
+                json.dump(no_port_lookalike(obj, rx) if rx else obj, fh, ensure_ascii=False, separators=(',', ':'))
         write_pages(self.src_text, self.out, self.nm.code)
 
 
-PORT_RX = re.compile(r'(?<!\d)8787(?!\d)')
+def port_regex(api):
+    """대시보드 주소의 포트 번호를 잡는 정규식(번호는 실행 때 주소에서 읽는다). 주소에 포트가 없으면 None."""
+    port = urllib.parse.urlsplit(api).port if api else None
+    return re.compile(r'(?<!\d)%d(?!\d)' % port) if port else None
 
 
-def no_port_lookalike(o):
-    """가짜 숫자가 우연히 내부 포트(8787)처럼 보이면 끝자리를 살짝 바꾼다(검사가 걸러내는 글자라)."""
+def no_port_lookalike(o, rx):
+    """가짜 숫자가 우연히 내부 포트처럼 보이면 끝자리를 살짝 바꾼다(검사가 걸러내는 글자라)."""
     if isinstance(o, dict):
-        return {k: no_port_lookalike(v) for k, v in o.items()}
+        return {k: no_port_lookalike(v, rx) for k, v in o.items()}
     if isinstance(o, list):
-        return [no_port_lookalike(v) for v in o]
-    if is_num(o) and PORT_RX.search(json.dumps(o)):
+        return [no_port_lookalike(v, rx) for v in o]
+    if is_num(o) and rx.search(json.dumps(o)):
         if isinstance(o, int):
             return o + 1
         s = repr(o)
         step = 10 ** -(len(s.split('.')[1])) if '.' in s and 'e' not in s else 1e-6
         for cand in (round(o + step, 10), o + 1.0):
-            if not PORT_RX.search(json.dumps(cand)):
+            if not rx.search(json.dumps(cand)):
                 return cand
         return o + 2.0
-    if isinstance(o, str) and PORT_RX.search(o):
-        return PORT_RX.sub('8788', o)
+    if isinstance(o, str) and rx.search(o):
+        return rx.sub(lambda m: str(int(m.group(0)) + 1), o)
     return o
 
 
